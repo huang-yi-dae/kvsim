@@ -103,6 +103,7 @@ class RadixCache:
         *,
         priority: float = 0.0,
         pin: bool = True,
+        count_access: bool = True,
     ) -> Tuple[int, int, List[RadixNode]]:
         """Match already-cached prefix pages and optionally pin them (no new inserts)."""
         node = self.root
@@ -118,12 +119,14 @@ class RadixCache:
             matched_pages += 1
             matched_tokens += node.num_tokens
             node.last_access_ts = now_ms
-            node.access_count += 1
+            if count_access:
+                node.access_count += 1
             if self.low_priority_values_first:
                 node.priority = min(node.priority, priority)
             else:
                 node.priority = max(node.priority, priority)
-            self.policy.on_access(node, now_ms)
+            if count_access:
+                self.policy.on_access(node, now_ms)
             path_nodes.append(node)
 
         if pin:
@@ -139,9 +142,13 @@ class RadixCache:
         priority: float = 0.0,
         pin: bool = False,
     ) -> List[RadixNode]:
-        """Walk existing prefix and insert any uncached trailing pages (used on request finish)."""
+        """Walk existing prefix and insert any uncached trailing pages (used on request finish).
+
+        Mirrors SGLang ``RadixCache.insert``: does not double-increment ``access_count``
+        on already-matched prefix nodes.
+        """
         _, _, path_nodes = self.match_and_insert(
-            pages, now_ms=now_ms, priority=priority, pin=pin
+            pages, now_ms=now_ms, priority=priority, pin=pin, count_access=False
         )
         return path_nodes
 
@@ -152,6 +159,7 @@ class RadixCache:
         *,
         priority: float = 0.0,
         pin: bool = True,
+        count_access: bool = True,
     ) -> Tuple[int, int, List[RadixNode]]:
         """Match cached prefix pages, insert missing pages, and optionally pin the path.
 
@@ -159,7 +167,7 @@ class RadixCache:
         reclaim an ancestor of the very sequence currently being inserted.
         """
         matched_pages, matched_tokens, path_nodes = self.match_prefix(
-            pages, now_ms=now_ms, priority=priority, pin=True
+            pages, now_ms=now_ms, priority=priority, pin=True, count_access=count_access
         )
         node = path_nodes[-1] if path_nodes else self.root
         idx = len(path_nodes)

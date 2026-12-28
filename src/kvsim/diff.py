@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List, Optional, Sequence
 
-from kvsim.replayer import ReplayRecord, aggregate_replay_hit_rate
+from kvsim.replayer import ReplayRecord
 from kvsim.simulator import SimulationResult
 
 
