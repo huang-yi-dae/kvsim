@@ -31,21 +31,19 @@ def test_validate_trace_catches_errors() -> None:
             arrival_ts_ms=100.0,
             prompt_token_ids=[1, 2, 3],
         ),
-        # Duplicate request_id + non-monotonic arrival + missing tokens/hashes + bad ttl
+        # Duplicate request_id + non-monotonic arrival + missing tokens/hashes + bad finish_ts
         TraceRecord(
             request_id="r1",
             session_id="s1",
             turn_idx=-1,
             arrival_ts_ms=50.0,
-            ttl_ms=-10.0,
             finish_ts_ms=10.0,
         ),
     ]
     errors = validate_trace(bad_records)
-    assert len(errors) >= 5
+    assert len(errors) >= 4
     joined = "\n".join(errors)
     assert "duplicate request_id" in joined
     assert "non-monotonic arrival_ts_ms" in joined
     assert "must provide either prompt_token_ids or block_hashes" in joined
-    assert "ttl_ms must be positive" in joined
     assert "finish_ts_ms" in joined

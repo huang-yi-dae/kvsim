@@ -25,7 +25,6 @@ class RadixNode:
     insert_ts: float = 0.0
     last_access_ts: float = 0.0
     priority: float = 0.0
-    ttl_ms: Optional[float] = None
     access_count: int = 0
     # SGLang TLRU (arXiv:2510.15152) depth & non-shrinking branch high-water mark
     cached_prefix_len: int = 0
@@ -97,25 +96,21 @@ class RadixCache:
         self.evicted_pages = 0
         self.oversubscribed_inserts = 0
 
-    def match_and_insert(
+    def match_prefix(
         self,
         pages: Sequence[Tuple[PageKey, int]],
         now_ms: float,
         *,
         priority: float = 0.0,
-        ttl_ms: Optional[float] = None,
         pin: bool = True,
     ) -> Tuple[int, int, List[RadixNode]]:
-        """Match cached prefix pages, insert missing pages, and optionally pin the path."""
+        """Match already-cached prefix pages and optionally pin them (no new inserts)."""
         node = self.root
         matched_pages = 0
         matched_tokens = 0
         path_nodes: List[RadixNode] = []
 
-        # Phase 1: walk cached prefix
-        idx = 0
-        while idx < len(pages):
-            key, _ = pages[idx]
+        for key, _ in pages:
             child = node.children.get(key)
             if child is None:
                 break
@@ -128,18 +123,47 @@ class RadixCache:
                 node.priority = min(node.priority, priority)
             else:
                 node.priority = max(node.priority, priority)
-            if ttl_ms is not None:
-                node.ttl_ms = max(node.ttl_ms, ttl_ms) if node.ttl_ms is not None else ttl_ms
             self.policy.on_access(node, now_ms)
             path_nodes.append(node)
-            idx += 1
 
-        # Pin matched nodes BEFORE evicting so in-flight prefix cannot be evicted
         if pin:
             for n in path_nodes:
                 self._pin_node(n)
+        return matched_pages, matched_tokens, path_nodes
 
-        # Phase 2: insert remaining uncached pages
+    def insert_pages(
+        self,
+        pages: Sequence[Tuple[PageKey, int]],
+        now_ms: float,
+        *,
+        priority: float = 0.0,
+        pin: bool = False,
+    ) -> List[RadixNode]:
+        """Walk existing prefix and insert any uncached trailing pages (used on request finish)."""
+        _, _, path_nodes = self.match_and_insert(
+            pages, now_ms=now_ms, priority=priority, pin=pin
+        )
+        return path_nodes
+
+    def match_and_insert(
+        self,
+        pages: Sequence[Tuple[PageKey, int]],
+        now_ms: float,
+        *,
+        priority: float = 0.0,
+        pin: bool = True,
+    ) -> Tuple[int, int, List[RadixNode]]:
+        """Match cached prefix pages, insert missing pages, and optionally pin the path.
+
+        Always pins the active insertion path temporarily so eviction cannot
+        reclaim an ancestor of the very sequence currently being inserted.
+        """
+        matched_pages, matched_tokens, path_nodes = self.match_prefix(
+            pages, now_ms=now_ms, priority=priority, pin=True
+        )
+        node = path_nodes[-1] if path_nodes else self.root
+        idx = len(path_nodes)
+
         if self.capacity_pages > 0:
             while idx < len(pages):
                 key, tok_cnt = pages[idx]
@@ -161,7 +185,6 @@ class RadixCache:
                     insert_ts=now_ms,
                     last_access_ts=now_ms,
                     priority=priority,
-                    ttl_ms=ttl_ms,
                     access_count=1,
                 )
                 self._next_node_id += 1
@@ -169,15 +192,14 @@ class RadixCache:
                 _set_tlru_lens_and_raise_history(new_node, node)
                 self.current_pages += 1
                 self.policy.on_insert(new_node, now_ms)
-
-                if pin:
-                    self._pin_node(new_node)
-                else:
-                    self.policy.mark_evictable(new_node)
+                self._pin_node(new_node)
 
                 path_nodes.append(new_node)
                 node = new_node
                 idx += 1
+
+        if not pin and path_nodes:
+            self.unpin_nodes(path_nodes, now_ms)
 
         return matched_pages, matched_tokens, path_nodes
 

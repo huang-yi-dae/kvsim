@@ -162,8 +162,13 @@ def run_simulation(
     while heap:
         now_ms, ev_type, _, payload = heapq.heappop(heap)
         if ev_type == _EVENT_FINISH:
-            pinned_nodes: List[RadixNode] = payload
-            cache.unpin_nodes(pinned_nodes, now_ms)
+            pinned_nodes, finish_pages, finish_priority = payload
+            if cfg.enable_pinning and pinned_nodes:
+                cache.unpin_nodes(pinned_nodes, now_ms)
+            # Mirror SGLang _insert_cache on completion: insert full prompt + output pages
+            cache.insert_pages(
+                finish_pages, now_ms=now_ms, priority=finish_priority, pin=False
+            )
             continue
 
         rec: TraceRecord = payload
@@ -172,19 +177,31 @@ def run_simulation(
             page_size=cfg.page_size,
             include_partial_page=cfg.include_partial_page,
         )
-        matched_pages, matched_tokens, path_nodes = cache.match_and_insert(
+        # On arrival, only match and pin already-cached prefix so concurrent in-flight
+        # requests do not prematurely hit uncomputed prefill KV of another running request.
+        matched_pages, matched_tokens, pinned_nodes = cache.match_prefix(
             pages,
             now_ms=now_ms,
             priority=rec.priority,
-            ttl_ms=rec.ttl_ms,
             pin=cfg.enable_pinning,
         )
         uncached_tokens = max(0, prompt_tokens - matched_tokens)
         finish_ts = _estimate_finish_ts(rec, uncached_tokens, cfg)
 
-        if cfg.enable_pinning and path_nodes:
-            heapq.heappush(heap, (finish_ts, _EVENT_FINISH, seq, path_nodes))
-            seq += 1
+        if rec.prompt_token_ids is not None and rec.output_token_ids:
+            full_pages = chunk_tokens_to_pages(
+                list(rec.prompt_token_ids) + list(rec.output_token_ids),
+                page_size=cfg.page_size,
+                include_partial_page=cfg.include_partial_page,
+            )
+        else:
+            full_pages = pages
+
+        heapq.heappush(
+            heap,
+            (finish_ts, _EVENT_FINISH, seq, (pinned_nodes, full_pages, rec.priority)),
+        )
+        seq += 1
 
         total_prompt_tokens += prompt_tokens
         total_matched_tokens += matched_tokens

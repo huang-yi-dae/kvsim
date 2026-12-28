@@ -23,6 +23,48 @@ def test_simulation_deterministic_and_capacity_scales() -> None:
     assert res_large.evicted_pages == 0
 
 
+def test_concurrent_arrival_does_not_hit_uncomputed_kv_and_finish_caches_output() -> None:
+    p_toks = list(range(1, 17))
+    out_toks = list(range(101, 117))
+    records = [
+        # Request A runs from t=0 to t=100
+        TraceRecord(
+            "rA",
+            "s1",
+            0,
+            arrival_ts_ms=0.0,
+            finish_ts_ms=100.0,
+            prompt_token_ids=p_toks,
+            output_token_ids=out_toks,
+            output_len=16,
+        ),
+        # Request B arrives at t=50 (while A is still in-flight!) -> must NOT hit A's uncomputed KV
+        TraceRecord(
+            "rB",
+            "s2",
+            0,
+            arrival_ts_ms=50.0,
+            finish_ts_ms=150.0,
+            prompt_token_ids=p_toks,
+            output_len=16,
+        ),
+        # Request C (turn 1 of s1) arrives at t=120 (after A finished at t=100) -> hits BOTH prompt + A's output!
+        TraceRecord(
+            "rC",
+            "s1",
+            1,
+            arrival_ts_ms=120.0,
+            finish_ts_ms=200.0,
+            prompt_token_ids=p_toks + out_toks + list(range(201, 217)),
+            output_len=16,
+        ),
+    ]
+    res = run_simulation(records, SimulatorConfig(policy="lru", capacity_pages=32, page_size=16))
+    by_id = {m.request_id: m for m in res.per_request}
+    assert by_id["rB"].matched_tokens == 0
+    assert by_id["rC"].matched_tokens == 32
+
+
 def test_block_hashes_trace_supported() -> None:
     records = [
         TraceRecord("r1", "s1", 0, 0.0, block_hashes=[101, 102, 103], output_len=4),

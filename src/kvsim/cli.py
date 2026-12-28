@@ -50,19 +50,30 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_sim(args: argparse.Namespace) -> int:
-    records = load_trace_jsonl(args.trace)
-    cfg = SimulatorConfig(
-        policy=args.policy,
-        capacity_pages=args.capacity_pages,
+def _policy_config_from_args(args: argparse.Namespace, *, policy: str = "lru", capacity_pages: int = 256) -> SimulatorConfig:
+    return SimulatorConfig(
+        policy=getattr(args, "policy", policy),
+        capacity_pages=getattr(args, "capacity_pages", capacity_pages),
         page_size=args.page_size,
-        include_partial_page=args.include_partial_page,
-        enable_pinning=not args.no_pinning,
+        include_partial_page=getattr(args, "include_partial_page", False),
+        enable_pinning=not getattr(args, "no_pinning", False),
         protected_threshold=args.protected_threshold,
         tlru_threshold=args.tlru_threshold,
         tlru_next_prompt_estimate=args.tlru_next_prompt_estimate,
         low_priority_values_first=args.low_priority_values_first,
     )
+
+
+def _add_policy_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--protected-threshold", type=int, default=2)
+    parser.add_argument("--tlru-threshold", type=int, default=64)
+    parser.add_argument("--tlru-next-prompt-estimate", type=int, default=0)
+    parser.add_argument("--low-priority-values-first", action="store_true")
+
+
+def _cmd_sim(args: argparse.Namespace) -> int:
+    records = load_trace_jsonl(args.trace)
+    cfg = _policy_config_from_args(args)
     res = run_simulation(records, cfg)
     print(
         f"policy={res.policy} capacity_pages={res.capacity_pages} "
@@ -85,11 +96,7 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
     records = load_trace_jsonl(args.trace)
     policies = [p.strip() for p in args.policies.split(",") if p.strip()]
     capacities = [int(c.strip()) for c in args.capacities.split(",") if c.strip()]
-    base_cfg = SimulatorConfig(
-        page_size=args.page_size,
-        include_partial_page=args.include_partial_page,
-        enable_pinning=not args.no_pinning,
-    )
+    base_cfg = _policy_config_from_args(args)
     matrix = run_policy_capacity_matrix(
         records,
         policies=policies,
@@ -111,11 +118,7 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
 def _cmd_replay(args: argparse.Namespace) -> int:
     records = load_trace_jsonl(args.trace)
     if args.mock:
-        cfg = SimulatorConfig(
-            policy=args.policy,
-            capacity_pages=args.capacity_pages,
-            page_size=args.page_size,
-        )
+        cfg = _policy_config_from_args(args)
         replayed = replay_mock(records, config=cfg, cached_token_bias=args.mock_bias)
     else:
         replayer = ClosedLoopReplayer(
@@ -133,13 +136,7 @@ def _cmd_replay(args: argparse.Namespace) -> int:
 def _cmd_diff(args: argparse.Namespace) -> int:
     records = load_trace_jsonl(args.trace)
     replayed = load_replay_jsonl(args.replay_log)
-    cfg = SimulatorConfig(
-        policy=args.policy,
-        capacity_pages=args.capacity_pages,
-        page_size=args.page_size,
-        include_partial_page=args.include_partial_page,
-        enable_pinning=not args.no_pinning,
-    )
+    cfg = _policy_config_from_args(args)
     sim_res = run_simulation(records, cfg)
     report = audit_simulation_vs_replay(sim_res, replayed)
     print(
@@ -186,10 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sim.add_argument("--page-size", type=int, default=16)
     p_sim.add_argument("--include-partial-page", action="store_true")
     p_sim.add_argument("--no-pinning", action="store_true")
-    p_sim.add_argument("--protected-threshold", type=int, default=2)
-    p_sim.add_argument("--tlru-threshold", type=int, default=64)
-    p_sim.add_argument("--tlru-next-prompt-estimate", type=int, default=0)
-    p_sim.add_argument("--low-priority-values-first", action="store_true")
+    _add_policy_args(p_sim)
     p_sim.set_defaults(func=_cmd_sim)
 
     p_mat = sub.add_parser("matrix", help="Run 4 policies x multiple capacities benchmark")
@@ -199,6 +193,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_mat.add_argument("--page-size", type=int, default=16)
     p_mat.add_argument("--include-partial-page", action="store_true")
     p_mat.add_argument("--no-pinning", action="store_true")
+    _add_policy_args(p_mat)
     p_mat.set_defaults(func=_cmd_matrix)
 
     p_rep = sub.add_parser("replay", help="Replay trace against SGLang server or local mock")
@@ -212,6 +207,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--policy", default="lru", choices=list(DEFAULT_POLICIES))
     p_rep.add_argument("--capacity-pages", type=int, default=256)
     p_rep.add_argument("--page-size", type=int, default=16)
+    _add_policy_args(p_rep)
     p_rep.set_defaults(func=_cmd_replay)
 
     p_diff = sub.add_parser("diff", help="White-box per-request diff between simulation and replay")
@@ -222,6 +218,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("--page-size", type=int, default=16)
     p_diff.add_argument("--include-partial-page", action="store_true")
     p_diff.add_argument("--no-pinning", action="store_true")
+    _add_policy_args(p_diff)
     p_diff.set_defaults(func=_cmd_diff)
 
     return parser

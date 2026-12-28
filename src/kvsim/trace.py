@@ -23,10 +23,10 @@ class TraceRecord:
     turn_idx: int
     arrival_ts_ms: float
     prompt_token_ids: Optional[List[int]] = None
+    output_token_ids: Optional[List[int]] = None
     block_hashes: Optional[List[int]] = None
     output_len: int = 0
     priority: float = 0.0
-    ttl_ms: Optional[float] = None
     finish_ts_ms: Optional[float] = None
 
     def to_dict(self) -> dict:
@@ -45,6 +45,11 @@ class TraceRecord:
                 if data.get("prompt_token_ids") is not None
                 else None
             ),
+            output_token_ids=(
+                [int(t) for t in data["output_token_ids"]]
+                if data.get("output_token_ids") is not None
+                else None
+            ),
             block_hashes=(
                 [int(b) for b in data["block_hashes"]]
                 if data.get("block_hashes") is not None
@@ -52,9 +57,6 @@ class TraceRecord:
             ),
             output_len=int(data.get("output_len", 0)),
             priority=float(data.get("priority", 0.0)),
-            ttl_ms=(
-                float(data["ttl_ms"]) if data.get("ttl_ms") is not None else None
-            ),
             finish_ts_ms=(
                 float(data["finish_ts_ms"])
                 if data.get("finish_ts_ms") is not None
@@ -107,9 +109,6 @@ def validate_trace(records: Sequence[TraceRecord]) -> List[str]:
 
         if rec.output_len < 0:
             errors.append(f"Row {idx}: negative output_len ({rec.output_len})")
-
-        if rec.ttl_ms is not None and rec.ttl_ms <= 0:
-            errors.append(f"Row {idx}: ttl_ms must be positive ({rec.ttl_ms})")
 
         if rec.finish_ts_ms is not None and rec.finish_ts_ms < rec.arrival_ts_ms:
             errors.append(
@@ -184,6 +183,8 @@ def generate_synthetic_trace(
             next_unique_tok += turn_delta_tokens
             history = history + delta
             out_len = rng.randint(16, 64)
+            resp_tokens = [next_unique_tok + i for i in range(out_len)]
+            next_unique_tok += out_len
 
             events.append(
                 TraceRecord(
@@ -192,13 +193,12 @@ def generate_synthetic_trace(
                     turn_idx=turn,
                     arrival_ts_ms=round(t_cur, 2),
                     prompt_token_ids=list(history),
+                    output_token_ids=resp_tokens,
                     output_len=out_len,
                     priority=priority,
                 )
             )
             # Simulate assistant response tokens appended to next turn's history
-            resp_tokens = [next_unique_tok + i for i in range(out_len)]
-            next_unique_tok += out_len
             history = history + resp_tokens
 
             t_cur += rng.uniform(inter_turn_ms[0], inter_turn_ms[1])
