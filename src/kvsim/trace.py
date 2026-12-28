@@ -175,9 +175,8 @@ def generate_synthetic_trace(
         sys_prefix = list(templates[s_idx % len(templates)])
         history = list(sys_prefix)
 
-        # Assign session-level priority and TTL to exercise Priority and TLRU policies
+        # Assign session-level priority to exercise Priority eviction
         priority = float(rng.choice([1.0, 2.0, 5.0]))
-        ttl_ms = float(rng.choice([5_000.0, 15_000.0, 30_000.0]))
         t_cur = rng.uniform(0.0, 3000.0)
 
         for turn in range(turns_per_session):
@@ -195,7 +194,6 @@ def generate_synthetic_trace(
                     prompt_token_ids=list(history),
                     output_len=out_len,
                     priority=priority,
-                    ttl_ms=ttl_ms,
                 )
             )
             # Simulate assistant response tokens appended to next turn's history

@@ -10,10 +10,14 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 authors = [
-    { name = "AIHT 2027 Track 3.2 Participant" }
+    { name = "huang-yi-dae" }
 ]
 keywords = ["llm", "sglang", "kv-cache", "radix-cache", "simulator", "inference"]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/huang-yi-dae/kvsim"
+Repository = "https://github.com/huang-yi-dae/kvsim"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]

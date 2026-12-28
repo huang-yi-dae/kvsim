@@ -84,8 +84,17 @@ def audit_simulation_vs_replay(
     if not diffs:
         raise ValueError("No overlapping request_ids between simulation and replay records")
 
-    sim_hr = sim_result.token_hit_rate
-    real_hr = aggregate_replay_hit_rate(replay_records)
+    sim_total_prompt = sum(d.prompt_tokens for d in diffs)
+    sim_hr = (
+        sum(d.sim_cached_tokens for d in diffs) / sim_total_prompt
+        if sim_total_prompt > 0
+        else 0.0
+    )
+    real_hr = (
+        sum(d.real_cached_tokens for d in diffs) / sim_total_prompt
+        if sim_total_prompt > 0
+        else 0.0
+    )
     overall_err_pp = abs(sim_hr - real_hr) * 100.0
     mean_err = sum(d.abs_error_pp for d in diffs) / len(diffs)
     max_err = max(d.abs_error_pp for d in diffs)

@@ -84,20 +84,29 @@ def aggregate_replay_hit_rate(records: Sequence[ReplayRecord]) -> float:
 def _sglang_generate_transport(
     base_url: str,
     timeout_s: float = 120.0,
+    origin_perf_s: Optional[float] = None,
 ) -> Callable[[TraceRecord], ReplayRecord]:
     """Build an HTTP transport targeting SGLang's native ``/generate`` endpoint."""
     endpoint = base_url.rstrip("/") + "/generate"
+    ref_s = origin_perf_s if origin_perf_s is not None else time.perf_counter()
 
     def _send(rec: TraceRecord) -> ReplayRecord:
-        t0 = time.perf_counter() * 1000.0
+        if rec.prompt_token_ids is None:
+            raise ValueError(
+                f"Request {rec.request_id} has block_hashes only; live SGLang /generate "
+                "replay requires prompt_token_ids."
+            )
+        t0 = (time.perf_counter() - ref_s) * 1000.0
         payload = {
-            "input_ids": rec.prompt_token_ids or [],
+            "input_ids": rec.prompt_token_ids,
             "sampling_params": {
                 "max_new_tokens": max(1, rec.output_len),
                 "temperature": 0.0,
                 "ignore_eos": True,
             },
         }
+        if rec.priority != 0.0:
+            payload["priority"] = int(rec.priority)
         req = urllib.request.Request(
             endpoint,
             data=json.dumps(payload).encode("utf-8"),
@@ -107,9 +116,9 @@ def _sglang_generate_transport(
         try:
             with urllib.request.urlopen(req, timeout=timeout_s) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
-            t1 = time.perf_counter() * 1000.0
+            t1 = (time.perf_counter() - ref_s) * 1000.0
             meta = body.get("meta_info", {})
-            prompt_tokens = int(meta.get("prompt_tokens", len(rec.prompt_token_ids or [])))
+            prompt_tokens = int(meta.get("prompt_tokens", len(rec.prompt_token_ids)))
             cached_tokens = int(meta.get("cached_tokens", 0))
             out_tokens = int(meta.get("completion_tokens", rec.output_len))
             return ReplayRecord(
@@ -124,14 +133,14 @@ def _sglang_generate_transport(
                 status="ok",
             )
         except Exception as exc:
-            t1 = time.perf_counter() * 1000.0
+            t1 = (time.perf_counter() - ref_s) * 1000.0
             return ReplayRecord(
                 request_id=rec.request_id,
                 session_id=rec.session_id,
                 turn_idx=rec.turn_idx,
                 send_ts_ms=t0,
                 finish_ts_ms=t1,
-                prompt_tokens=len(rec.prompt_token_ids or []),
+                prompt_tokens=len(rec.prompt_token_ids),
                 cached_tokens=0,
                 output_tokens=0,
                 status="error",
@@ -195,23 +204,40 @@ class ClosedLoopReplayer:
         self._transport = transport or _sglang_generate_transport(base_url, timeout_s=timeout_s)
 
     def replay(self, records: Sequence[TraceRecord]) -> List[ReplayRecord]:
+        """Replay sessions in true closed-loop order (turn k+1 waits for turn k of same session)."""
         if not records:
             return []
         ordered = sorted(records, key=lambda r: (r.arrival_ts_ms, r.request_id))
         t0_trace = ordered[0].arrival_ts_ms
         t0_wall = time.perf_counter()
 
-        results: List[ReplayRecord] = []
-        with ThreadPoolExecutor(max_workers=self.max_concurrency) as pool:
-            futures = []
-            for rec in ordered:
-                target_delay_s = max(0.0, (rec.arrival_ts_ms - t0_trace) / 1000.0 / self.speedup)
-                sleep_s = target_delay_s - (time.perf_counter() - t0_wall)
+        sessions: dict[str, List[TraceRecord]] = {}
+        for rec in ordered:
+            sessions.setdefault(rec.session_id, []).append(rec)
+        for sess_recs in sessions.values():
+            sess_recs.sort(key=lambda r: (r.turn_idx, r.arrival_ts_ms))
+
+        def _run_session(sess_recs: List[TraceRecord]) -> List[ReplayRecord]:
+            sess_out: List[ReplayRecord] = []
+            prev_orig_ts: Optional[float] = None
+            for idx, rec in enumerate(sess_recs):
+                if idx == 0:
+                    target_delay_s = max(0.0, (rec.arrival_ts_ms - t0_trace) / 1000.0 / self.speedup)
+                    sleep_s = target_delay_s - (time.perf_counter() - t0_wall)
+                else:
+                    assert prev_orig_ts is not None
+                    sleep_s = max(0.0, (rec.arrival_ts_ms - prev_orig_ts) / 1000.0 / self.speedup)
                 if sleep_s > 0:
                     time.sleep(sleep_s)
-                futures.append(pool.submit(self._transport, rec))
+                sess_out.append(self._transport(rec))
+                prev_orig_ts = rec.arrival_ts_ms
+            return sess_out
+
+        results: List[ReplayRecord] = []
+        with ThreadPoolExecutor(max_workers=self.max_concurrency) as pool:
+            futures = [pool.submit(_run_session, s_recs) for s_recs in sessions.values()]
             for fut in as_completed(futures):
-                results.append(fut.result())
+                results.extend(fut.result())
 
         order_map = {rec.request_id: idx for idx, rec in enumerate(ordered)}
         results.sort(key=lambda r: order_map.get(r.request_id, 0))
